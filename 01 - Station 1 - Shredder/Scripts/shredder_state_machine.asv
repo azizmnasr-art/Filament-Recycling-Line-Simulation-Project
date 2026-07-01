@@ -1,0 +1,94 @@
+function [state_out, motor_cmd, speed_cmd, alarm, retry_count_out, jam_timer_out] = ...
+shredder_fsm(state_in, motor_current, hopper_level, system_run, operator_reset, ...
+                 retry_count_in, jam_timer_in, dt, params)
+    % States
+    IDLE = 0; RUNNING = 1; JAM_DETECTED = 2; 
+    REVERSING = 3; RETRY_WAIT = 4; FAULT = 5;
+    
+    state = state_in;
+    motor_cmd = 0;       % 0=off, 1=on
+    speed_cmd = 0;       % -1 to 1 (negative = reverse)
+    alarm = 0;           % 0=none, 1=warning, 2=fault
+    retry_count = retry_count_in;
+    jam_timer = jam_timer_in;
+    
+    switch state
+        case IDLE
+            motor_cmd = 0; speed_cmd = 0;
+            if system_run && hopper_level > params.hopper_low
+                state = RUNNING;
+                retry_count = 0;
+            end
+            
+        case RUNNING
+            motor_cmd = 1;
+            speed_cmd = params.speed_forward;
+            
+            % Monitor current for jam
+            if motor_current > params.I_jam
+                jam_timer = jam_timer + dt;
+                if jam_timer >= params.t_jam_confirm
+                    state = JAM_DETECTED;
+                    jam_timer = 0;
+                end
+            else
+                jam_timer = 0;  % Reset timer if current drops
+            end
+            
+            % Warning level
+            if motor_current > params.I_warn
+                alarm = 1;
+            end
+            
+            % Hopper level control
+            if hopper_level >= params.hopper_high
+                motor_cmd = 0;  % Pause shredding, hopper full
+                speed_cmd = 0;
+            end
+            
+            if ~system_run
+                state = IDLE;
+            end
+            
+        case JAM_DETECTED
+            motor_cmd = 0; speed_cmd = 0;  % Stop immediately
+            alarm = 1;
+            state = REVERSING;
+            jam_timer = 0;
+            
+        case REVERSING
+            motor_cmd = 1;
+            speed_cmd = params.speed_reverse;  % Reverse direction
+            jam_timer = jam_timer + dt;
+            if jam_timer >= params.t_reverse_pulse
+                motor_cmd = 0; speed_cmd = 0;
+                jam_timer = 0;
+                retry_count = retry_count + 1;
+                if retry_count >= params.max_retries
+                    state = FAULT;
+                else
+                    state = RETRY_WAIT;
+                end
+            end
+            
+        case RETRY_WAIT
+            motor_cmd = 0; speed_cmd = 0;
+            jam_timer = jam_timer + dt;
+            if jam_timer >= params.t_retry_wait
+                state = RUNNING;
+                jam_timer = 0;
+            end
+            
+        case FAULT
+            motor_cmd = 0; speed_cmd = 0;
+            alarm = 2;  % Fault alarm
+            if operator_reset
+                state = IDLE;
+                retry_count = 0;
+            end
+    end
+    
+    state_out = state;
+    retry_count_out = retry_count;
+    jam_timer_out = jam_timer;
+end
